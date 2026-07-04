@@ -7,4 +7,5 @@ requires-python = ">=3.13"
 dependencies = [
     "opencv-python",
     "numpy",
+    "imageio[ffmpeg,pyav]>=2.37.3",
 ]

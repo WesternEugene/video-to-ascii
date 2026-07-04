@@ -4,6 +4,7 @@ import argparse
 import os
 import sys
 import math
+import imageio
 
 # Definition of character palettes
 PALETTES = {
@@ -47,7 +48,7 @@ def main():
     parser.add_argument(
         '-fs', '--font-scale',
         type=float,
-        default=0.3,
+        default=0.5,
         help='Font scale. Lower value — higher text detail (default: 0.5)'
     )
 
@@ -101,6 +102,7 @@ def main():
     if is_color:
         print(f'Color Boost: {color_boost}x')
     print(f'Palette: {args.palette.lower()}')
+    print(f'Codec: H.264 (via imageio)')
     print(f'------------------------')
 
     font = cv2.FONT_HERSHEY_SIMPLEX
@@ -124,14 +126,13 @@ def main():
         sys.exit(1)
     
     # --- SPEED OPTIMIZATION: Pre-rendering characters ---
-    # Create a character cache once to avoid drawing them tens of thousands of times per frame
     char_tiles = np.zeros((num_chars, line_height, char_w), dtype=np.uint8)
     for i, char in enumerate(palette_str):
         cv2.putText(char_tiles[i], char, (0, char_h), font, font_scale, 255, thickness, cv2.LINE_AA)
 
-    # Codec configuration for OpenCV 5.x
-    fourcc = cv2.VideoWriter.fourcc(*'mp4v')
-    out = cv2.VideoWriter(args.output, fourcc, fps, (orig_width, orig_height))
+    # --- OUT OF THE BOX H.264 ENCODING ---
+    # We use imageio to guarantee cross-platform H.264 encoding via FFMPEG
+    writer = imageio.get_writer(args.output, fps=fps, codec='libx264', macro_block_size=2)
 
     frame_count = 1
     frame_to_process = first_frame
@@ -139,42 +140,34 @@ def main():
     # --- Main processing loop ---
     try:
         while True:
-            # 1. Resize the frame to the text grid dimensions
             resized_frame = cv2.resize(frame_to_process, (cols, rows))
             gray_frame = cv2.cvtColor(resized_frame, cv2.COLOR_BGR2GRAY)
 
-            # 2. Fast mapping: convert pixels to character indices (vectorized)
             indices = (gray_frame / 255.0 * (num_chars - 1)).astype(np.int32)
-
-            # 3. Assemble the BW ASCII frame from tiles using matrix indexing
-            # This replaces 10,000+ putText calls with one fast operation
             text_blocks = char_tiles[indices]
             ascii_mask = text_blocks.transpose(0, 2, 1, 3).reshape(rows * line_height, cols * char_w)
 
-            # 4. Color application
             if is_color:
-                # Stretch original pixels to ASCII size (INTER_NEAREST without blurring)
                 color_map = cv2.resize(resized_frame, (cols * char_w, rows * line_height), interpolation=cv2.INTER_NEAREST)
-                
-                # Accelerated application of brightness multiplier
                 if color_boost != 1.0:
                     color_map = cv2.convertScaleAbs(color_map, alpha=color_boost, beta=0)
 
-                # Smoothly blend colors via mask multiplication (very fast C function)
                 ascii_mask_3d = cv2.cvtColor(ascii_mask, cv2.COLOR_GRAY2BGR)
                 ascii_frame = cv2.multiply(color_map, ascii_mask_3d, scale=1/255.0)
             else:
                 ascii_frame = cv2.cvtColor(ascii_mask, cv2.COLOR_GRAY2BGR)
 
-            # 5. Crop excess edges from math.ceil
             ascii_frame = ascii_frame[:orig_height, :orig_width]
 
-            out.write(ascii_frame)
+            # OpenCV works in BGR, but imageio expects RGB colors
+            ascii_frame_rgb = cv2.cvtColor(ascii_frame, cv2.COLOR_BGR2RGB)
+            
+            # Write the frame using imageio
+            writer.append_data(ascii_frame_rgb)
             
             progress = (frame_count / total_frames) * 100
             print(f'Processing: Frame {frame_count}/{total_frames} [{progress:.1f}%]', end='\r')
 
-            # Read the next frame at the end of the loop
             ret, frame_to_process = cap.read()
             if not ret:
                 break
@@ -183,9 +176,8 @@ def main():
     except KeyboardInterrupt:
         print('\nProcess was interrupted by the user.')
     finally:
-        # Guaranteed release of video memory and file handlers
         cap.release()
-        out.release()
+        writer.close() # Safely close the imageio writer
     
     print(f'\nDone! Video successfully saved to: {args.output}')
 

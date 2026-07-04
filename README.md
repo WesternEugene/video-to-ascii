@@ -26,6 +26,8 @@ You need Python 3.x installed along with the following libraries:
 
 * `numpy`
 
+* `imageio[ffmpeg,pyav]>=2.37.3`
+
 ### Installation
 
 Install the required dependencies using pip:
